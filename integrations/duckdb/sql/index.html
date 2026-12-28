@@ -1278,7 +1278,50 @@ name is an error.</p>
   (or <code>DOUBLE[N]</code>) and then create the index.</p>
 <h3 id="show-indexes"><code>SHOW INDEXES</code><a class="headerlink" href="#show-indexes" title="Permanent link">&para;</a></h3>
 <div class="language-sql highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a><span class="k">SHOW</span><span class="w"> </span><span class="n">INDEXES</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="p">;</span>
+</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a><span class="k">SHOW</span><span class="w"> </span><span class="n">INDEXES</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">docs</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="n">COVERAGE</span><span class="p">;</span>
 </span></code></pre></div>
+<p><code>WITH COVERAGE</code> appends five <code>UBIGINT</code> columns after <code>details</code>. Plain
+<code>SHOW INDEXES</code> keeps its five columns. Both forms also accept <code>FROM</code> in place of <code>ON</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>segment_count</code></td>
+<td>Number of segments visible for the logical index</td>
+</tr>
+<tr>
+<td><code>covered_fragment_count</code></td>
+<td>Current fragments covered by at least one segment</td>
+</tr>
+<tr>
+<td><code>current_fragment_count</code></td>
+<td>Fragments in the selected dataset snapshot</td>
+</tr>
+<tr>
+<td><code>missing_fragment_count</code></td>
+<td>Current fragments outside the index</td>
+</tr>
+<tr>
+<td><code>stale_fragment_count</code></td>
+<td>Fragment IDs in the index that are absent from the snapshot</td>
+</tr>
+</tbody>
+</table>
+<p>Lance accounts for fragment reuse before reporting coverage. Overlapping
+segments count a fragment once. All four fragment counts are <code>NULL</code> for system
+indexes such as <code>__lance_frag_reuse</code> and whenever Lance has no coverage
+summary. This includes staged builds and legacy indexes listed without a
+native description during a pending drop. Their segment counts are still
+available. A committed, untrained BTree has zero covered fragments.</p>
+<p>After an append, a positive <code>missing_fragment_count</code> can help identify indexes
+to catch up with <code>ALTER INDEX ... OPTIMIZE</code>. If all fragments are covered,
+<code>segment_count</code> can still grow. Use it to decide how many segments to
+consolidate with <code>mode = 'merge'</code>. The existing <code>rows_indexed</code> is an estimate.</p>
 <h3 id="call-lance_prewarm_index"><code>CALL lance_prewarm_index</code><a class="headerlink" href="#call-lance_prewarm_index" title="Permanent link">&para;</a></h3>
 <div class="language-sql highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a><span class="k">CALL</span><span class="w"> </span><span class="n">lance_prewarm_index</span><span class="p">(</span><span class="s1">'s3://bucket/docs.lance'</span><span class="p">,</span><span class="w"> </span><span class="s1">'vec_idx'</span><span class="p">);</span>
 </span></code></pre></div>
@@ -1312,8 +1355,8 @@ same inside an explicit transaction: a no-op stages no pending write.</p>
 - A dataset path string literal (for example <code>'path/to/dataset.lance'</code>)
 - An attached Lance table name (for example <code>ns.main.my_table</code>)</p>
 <p>In a read-only transaction, you can use <code>SHOW MAINTENANCE</code> and
-<code>VACUUM LANCE ... WITH (dry_run = true)</code> on an attached table. Running cleanup,
-compacting files, optimizing indexes or changing the cleanup policy requires a
+<code>VACUUM LANCE ... WITH (dry_run = true)</code> on an attached table. Compacting
+files, optimizing indexes or changing the cleanup policy requires a
 writable transaction.</p>
 <h3 id="optimize"><code>OPTIMIZE</code><a class="headerlink" href="#optimize" title="Permanent link">&para;</a></h3>
 <div class="language-sql highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span>
@@ -1408,6 +1451,12 @@ that snapshot. See the <a href="https://github.com/lance-format/lance/blob/v15.0
 - <code>Target</code>
 - <code>MetricsJSON</code> (compaction metrics)</p>
 <h3 id="vacuum-lance"><code>VACUUM LANCE</code><a class="headerlink" href="#vacuum-lance" title="Permanent link">&para;</a></h3>
+<p>Running cleanup requires autocommit for both table names and dataset paths.
+Lance deletes files immediately, so <code>ROLLBACK</code> cannot restore removed versions.
+If you previously ran cleanup alongside pending writes, use <code>dry_run = true</code>
+to preview it in the transaction, commit the writes, then run cleanup as a
+separate statement. Review the preview again after committing if the writes
+change which versions you want to keep.</p>
 <p>When <code>versions</code>, <code>older_than_seconds</code> and <code>retain_n_versions</code> are omitted, cleanup retains
 versions from the last 14 days. This also applies when only the safety flags are
 supplied. Set <code>older_than_seconds = 0</code> to use the current time as the cutoff, or
@@ -1484,7 +1533,7 @@ positive integers and apply across cascaded branches.</p>
 - <code>auto</code> (default for <code>ALTER TABLE ... OPTIMIZE INDEXES</code>): Lance's default merge count. A vector index appends a segment (always, if its segments use different IVF models), or merges all segments when a partition splits or joins, and with no new rows it may rebalance one segment or do nothing; scalar indices (BTree, Bitmap, NGram, INVERTED and the others) replace their newest segment with a merge of it and the new rows instead of adding one; with stable row ids, older segments that cover fragments with deletions are rewritten too
 - <code>merge</code> (<code>num_indices_to_merge</code> defaults to 1; <code>enable_partition_rebalancing = true</code> also splits or joins partitions inside the merged segments)
 - <code>retrain</code>: retrain vector indices over all rows (Lance supports it for v3 vector indices only; scalar indices only merge their newest segment, as under <code>auto</code>); rejects <code>num_indices_to_merge</code></p>
-<p><code>enable_partition_rebalancing</code> is only valid with <code>mode = 'merge'</code>. Under <code>auto</code> a vector index gains one segment per run unless a partition splits or joins. A scheduled job that must keep the segment count flat should use <code>mode = 'merge', num_indices_to_merge = 1, enable_partition_rebalancing = true</code>; a larger <code>num_indices_to_merge</code> consolidates segments that have already accumulated.</p>
+<p><code>enable_partition_rebalancing</code> is only valid with <code>mode = 'merge'</code>, and <code>retrain</code> must not conflict with an explicit <code>mode</code>. Option names in <code>WITH (...)</code> are case-insensitive across all maintenance statements. Under <code>auto</code> a vector index gains one segment per run unless a partition splits or joins. A scheduled job that must keep the segment count flat should use <code>mode = 'merge', num_indices_to_merge = 1, enable_partition_rebalancing = true</code>; a larger <code>num_indices_to_merge</code> consolidates segments that have already accumulated.</p>
 <p>Returns:
 - <code>Operation</code> (<code>optimize_index</code>)
 - <code>Target</code>
